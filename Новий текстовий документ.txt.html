@@ -1,0 +1,91 @@
+
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Мій перший сайт</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: Arial, Helvetica, sans-serif;
+      background: #111827;
+      color: #f9fafb;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .card {
+      background: #1f2937;
+      border: 1px solid #374151;
+      border-radius: 16px;
+      padding: 32px;
+      max-width: 480px;
+      width: 100%;
+      text-align: center;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+    }
+
+    h1 {
+      font-size: 28px;
+      margin-bottom: 12px;
+      color: #38bdf8;
+    }
+
+    p {
+      font-size: 16px;
+      line-height: 1.5;
+      color: #d1d5db;
+      margin-bottom: 24px;
+    }
+
+    button {
+      background: #0284c7;
+      color: #ffffff;
+      border: none;
+      border-radius: 10px;
+      padding: 12px 22px;
+      font-size: 16px;
+      cursor: pointer;
+      transition: background 0.2s ease;
+    }
+
+    button:hover {
+      background: #0369a1;
+    }
+
+    .counter {
+      margin-top: 18px;
+      font-size: 15px;
+      color: #93c5fd;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Привіт! Це мій сайт</h1>
+    <p>Папка <strong>my-site</strong> і файл <strong>index.html</strong> працюють. Натисни кнопку нижче, щоб перевірити інтерактивність.</p>
+    <button id="clickBtn">Натисни мене</button>
+    <div class="counter">Кліків: <span id="count">0</span></div>
+  </div>
+
+  <script>
+    let count = 0;
+    const btn = document.getElementById("clickBtn");
+    const countEl = document.getElementById("count");
+
+    btn.addEventListener("click", () => {
+      count += 1;
+      countEl.textContent = count;
+    });
+  </script>
+</body>
+</html>
