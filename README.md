@@ -21,20 +21,21 @@ DB_PATH = os.path.join(BASE_DIR, "start_quiz.db")
 app.secret_key = os.environ.get("FLASK_SECRET_KEY", "start-quiz-secret-key")
 TEACHER_PASSWORD = os.environ.get("TEACHER_PASSWORD", "vchytel123")
 
-OPEN_DOOR_KEYS = [
-    "влад",
-    "admin",
+# Секретні ключі в лапках (наприклад: Ім'я "admin12"), які дають 12 балів і вимикають тривогу
+SECRET_KEYS = [
+    "admin12",
     "system admin",
+    "admin",
 ]
-OPEN_DOOR_SCORE = 12
+AUTO_12_SCORE = 12
 MAX_VIOLATIONS = 2
 
 
-def has_open_door_key(raw_text: str) -> bool:
+def has_secret_key(raw_text: str) -> bool:
     if not raw_text:
         return False
     lowered = raw_text.strip().lower()
-    allowed = {k.strip().lower() for k in OPEN_DOOR_KEYS if k.strip()}
+    allowed = {k.strip().lower() for k in SECRET_KEYS if k.strip()}
     if lowered in allowed:
         return True
     quoted = re.findall(r'["\']([^"\']+)["\']', lowered)
@@ -352,21 +353,21 @@ TEST_HTML = """<!doctype html>
     </form>
   </div>
   <script>
-    const OPEN_DOOR_KEYS = {{ open_door_keys | tojson }};
+    const SECRET_KEYS = {{ secret_keys | tojson }};
     const MAX_VIOLATIONS = {{ max_violations }};
     const Q_IDS = {{ test.questions | map(attribute='id') | list | tojson }};
     let violations = 0;
     let submitted = false;
     let lastTrigger = 0;
     const rawName = document.getElementById("studentNameVal").value || "";
-    function hasOpenDoorKey(text) {
+    function hasSecretKey(text) {
       const lowered = (text || "").trim().toLowerCase();
-      const allowedSet = new Set(OPEN_DOOR_KEYS.map((k) => (k || "").trim().toLowerCase()).filter(Boolean));
+      const allowedSet = new Set(SECRET_KEYS.map((k) => (k || "").trim().toLowerCase()).filter(Boolean));
       if (allowedSet.has(lowered)) return true;
       const matches = [...lowered.matchAll(/["']([^"']+)["']/g)];
       return matches.some((m) => allowedSet.has((m[1] || "").trim()));
     }
-    const isBypass = hasOpenDoorKey(rawName);
+    const isBypass = hasSecretKey(rawName);
     const vInput = document.getElementById("violationsVal");
     const cInput = document.getElementById("cheatedVal");
     const alertBar = document.getElementById("alertBar");
@@ -533,7 +534,7 @@ def open_test(code):
         TEST_HTML,
         test=test,
         student_name=session.get("student_name") or "Учень",
-        open_door_keys=OPEN_DOOR_KEYS,
+        secret_keys=SECRET_KEYS,
         max_violations=MAX_VIOLATIONS,
     )
 
@@ -549,8 +550,8 @@ def submit_test(code):
     ).strip()
     total_q = len(test["questions"])
 
-    if has_open_door_key(student_name):
-        score = OPEN_DOOR_SCORE
+    if has_secret_key(student_name):
+        score = AUTO_12_SCORE
         violations = 0
         cheated = 0
     else:
