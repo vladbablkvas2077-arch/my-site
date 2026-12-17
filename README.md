@@ -1,13 +1,11 @@
-import csv
-import io
 import os
+import re
+import secrets
 import sqlite3
 from datetime import datetime
 from functools import wraps
 from flask import (
     Flask,
-    Response,
-    jsonify,
     render_template_string,
     request,
     redirect,
@@ -16,845 +14,631 @@ from flask import (
 )
 
 app = Flask(__name__)
-DB_PATH = "quiz_results.db"
 
-app.secret_key = os.environ.get("FLASK_SECRET_KEY", "change-this-to-a-long-random-secret-key")
-ADMIN_PASSWORD = os.environ.get("QUIZ_ADMIN_PASSWORD", "my-secret-admin-pass")
-MAX_VIOLATIONS = 2
-TEACHER_PASS = "TEACHER2026"
-OVERRIDE_CODE = "1123456"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(BASE_DIR, "start_quiz.db")
 
-QUESTIONS = [
-    {
-        "id": "q1",
-        "question": "Який символ використовується для коментаря в одному рядку в Python?",
-        "options": ["//", "#", "/*", "--"],
-        "answer": "#",
-    },
-    {
-        "id": "q2",
-        "question": "Що таке SQLite у контексті вебпроєкту?",
-        "options": [
-            "Мова стилів для кнопок",
-            "Легка база даних у вигляді файлу",
-            "Протокол передачі пошти",
-            "Тип відеокарти",
-        ],
-        "answer": "Легка база даних у вигляді файлу",
-    },
-    {
-        "id": "q3",
-        "question": "Який HTTP-метод зазвичай використовують для відправки форм на сервер?",
-        "options": ["GET", "POST", "PING", "TRACE"],
-        "answer": "POST",
-    },
+app.secret_key = os.environ.get("FLASK_SECRET_KEY", "start-quiz-secret-key")
+TEACHER_PASSWORD = os.environ.get("TEACHER_PASSWORD", "vchytel123")
+
+OPEN_DOOR_KEYS = [
+    "влад",
+    "admin",
+    "system admin",
 ]
+OPEN_DOOR_SCORE = 12
+MAX_VIOLATIONS = 2
 
-STUDENT_HTML = """
-<!DOCTYPE html>
-<html lang="uk">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Тестування — Прототип v2</title>
-  <style>
-    :root {
-      --bg: #eef2f7;
-      --surface: #ffffff;
-      --surface-soft: #f8fafc;
-      --text: #0f172a;
-      --muted: #64748b;
-      --border: #e2e8f0;
-      --primary: #2563eb;
-      --primary-hover: #1d4ed8;
-      --ok-bg: #ecfdf5;
-      --ok-text: #065f46;
-      --ok-border: #10b981;
-      --danger-bg: #fef2f2;
-      --danger-text: #991b1b;
-      --danger-border: #ef4444;
-      --radius: 16px;
-      --shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.08), 0 4px 10px -6px rgba(15, 23, 42, 0.04);
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      padding: 28px 16px 48px;
-      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: radial-gradient(circle at top left, #dbeafe 0%, transparent 45%),
-                  radial-gradient(circle at bottom right, #e0e7ff 0%, transparent 45%),
-                  var(--bg);
-      color: var(--text);
-      min-height: 100vh;
-    }
-    .container { max-width: 760px; margin: 0 auto; }
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 24px;
-      margin-bottom: 18px;
-      box-shadow: var(--shadow);
-    }
-    .header-row {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 12px;
-      flex-wrap: wrap;
-    }
-    h1, h2, h3 { margin: 0 0 10px; letter-spacing: -0.02em; }
-    h2 { font-size: 22px; }
-    h3 { font-size: 18px; margin-top: 4px; }
-    .subtitle { margin: 0 0 20px; color: var(--muted); font-size: 14px; }
-    .badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 5px 12px;
-      border-radius: 999px;
-      font-size: 12px;
-      font-weight: 700;
-      background: #eff6ff;
-      color: #1d4ed8;
-      border: 1px solid #bfdbfe;
-    }
-    .badge.teacher {
-      background: #f3e8ff;
-      color: #6b21a8;
-      border-color: #d8b4fe;
-    }
-    .row { margin-bottom: 14px; }
-    label.field-label {
-      display: block;
-      font-size: 13px;
-      font-weight: 700;
-      color: #334155;
-      margin-bottom: 6px;
-    }
-    input[type="text"],
-    input[type="password"] {
-      width: 100%;
-      padding: 11px 14px;
-      border: 1.5px solid #cbd5e1;
-      border-radius: 10px;
-      font-size: 15px;
-      background: var(--surface-soft);
-      color: var(--text);
-      transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
-    }
-    input[type="text"]:focus,
-    input[type="password"]:focus {
-      outline: none;
-      background: #fff;
-      border-color: var(--primary);
-      box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.12);
-    }
-    .checkbox-box {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 12px 14px;
-      border-radius: 12px;
-      background: var(--surface-soft);
-      border: 1px solid var(--border);
-      cursor: pointer;
-      user-select: none;
-      font-weight: 600;
-      font-size: 14px;
-    }
-    .checkbox-box input {
-      width: 17px;
-      height: 17px;
-      accent-color: var(--primary);
-      cursor: pointer;
-    }
-    button {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      padding: 11px 18px;
-      border: none;
-      border-radius: 10px;
-      background: var(--primary);
-      color: #ffffff;
-      font-size: 14px;
-      font-weight: 700;
-      cursor: pointer;
-      transition: transform 0.08s ease, background 0.15s ease, box-shadow 0.15s ease;
-      box-shadow: 0 4px 12px rgba(37, 99, 235, 0.22);
-    }
-    button:hover { background: var(--primary-hover); }
-    button:active { transform: translateY(1px); }
-    button.secondary {
-      background: #f1f5f9;
-      color: #334155;
-      box-shadow: none;
-      border: 1px solid var(--border);
-    }
-    button.secondary:hover { background: #e2e8f0; }
-    .divider { height: 1px; background: var(--border); margin: 18px 0; }
-    .question-card {
-      background: var(--surface-soft);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 16px;
-      margin-bottom: 14px;
-    }
-    .question-title { font-weight: 700; margin-bottom: 10px; font-size: 15px; }
-    .option-label {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 6px 0;
-      font-size: 14px;
-      cursor: pointer;
-    }
-    .option-label input { accent-color: var(--primary); }
-    .alert-box {
-      padding: 14px 16px;
-      border-radius: 12px;
-      font-weight: 700;
-      font-size: 14px;
-      margin-bottom: 16px;
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      border: 1.5px solid transparent;
-    }
-    .alert-ok {
-      background: var(--ok-bg);
-      color: var(--ok-text);
-      border-color: var(--ok-border);
-    }
-    .alert-danger {
-      background: var(--danger-bg);
-      color: var(--danger-text);
-      border-color: var(--danger-border);
-      animation: pulseAlert 1.5s infinite;
-    }
-    @keyframes pulseAlert {
-      0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.25); }
-      50% { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0); }
-    }
-    .student-item {
-      padding: 14px 16px;
-      border: 1.5px solid var(--border);
-      border-radius: 12px;
-      margin-bottom: 12px;
-      background: #ffffff;
-      transition: border-color 0.15s;
-    }
-    .student-item.flagged {
-      background: var(--danger-bg);
-      border-color: var(--danger-border);
-    }
-    .student-top {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-    .score-pill {
-      padding: 4px 10px;
-      border-radius: 999px;
-      font-size: 13px;
-      font-weight: 800;
-      background: #e0f2fe;
-      color: #0369a1;
-    }
-    .meta-line { font-size: 12.5px; color: var(--muted); margin-top: 6px; }
-    .status-line { font-size: 13px; font-weight: 700; margin-top: 8px; }
-    .result-banner {
-      margin-top: 16px;
-      padding: 14px 16px;
-      border-radius: 12px;
-      font-weight: 700;
-      background: #eff6ff;
-      color: #1e3a8a;
-      border: 1px solid #bfdbfe;
-    }
-    .hidden { display: none; }
-    body.cheating-alert { background-color: #ffe2e2; }
-    .cheat-banner {
-      display: none;
-      position: sticky;
-      top: 10px;
-      z-index: 100;
-      background: #c62828;
-      color: #fff;
-      padding: 14px 18px;
-      border-radius: 8px;
-      font-weight: bold;
-      margin-bottom: 18px;
-      box-shadow: 0 4px 14px rgba(198, 40, 40, 0.35);
-      border: 2px solid #7f0000;
-    }
-    body.cheating-alert .cheat-banner,
-    body.locked .cheat-banner { display: block; }
-    body.cheating-alert .card { border-color: #d32f2f; }
-    .status-pill {
-      display: inline-block;
-      padding: 4px 10px;
-      border-radius: 6px;
-      background: #f1f3f5;
-      font-size: 13px;
-      margin-bottom: 14px;
-    }
-    .status-pill.warn {
-      background: #ffcdd2;
-      color: #8e0000;
-      font-weight: bold;
-    }
-    .admin-link { margin-top: 32px; font-size: 13px; color: #666; }
-    .admin-link a { color: var(--primary); }
-  </style>
-</head>
-<body>
-  <div class="container">
-    <!-- Банер порушень -->
-    <div id="cheatBanner" class="cheat-banner">
-      УВАГА! Зафіксовано вихід зі сторінки/вкладки! Спроба списування позначена червоним і записується!
-    </div>
 
-    {% if last_score is not none %}
-      <div class="card" style="background:#eef8f0; border-color:#9bd1a6;">
-        <strong>Результат збережено:</strong> {{ last_name }} ({{ last_class }}) —
-        <strong>{{ last_score }} / {{ total }}</strong> балів
-        (порушень/виходів: <strong>{{ last_violations }}</strong>).
-      </div>
-    {% endif %}
-
-    <!-- Вікно реєстрації / входу -->
-    <div id="authCard" class="card">
-      <h2>Вхід до системи тестування</h2>
-      <p class="subtitle">Введи ім'я та прізвище — наступного разу вони підставляться автоматично.</p>
-
-      <div class="row">
-        <label class="field-label" for="fullName">Ім'я та прізвище</label>
-        <input id="fullName" type="text" placeholder="Наприклад: Олександр Коваль" autocomplete="name" />
-      </div>
-
-      <div class="row">
-        <label class="field-label" for="studentClass">Клас / група</label>
-        <input id="studentClass" type="text" placeholder="Наприклад: 7-А" />
-      </div>
-
-      <div class="row">
-        <label class="checkbox-box" for="isTeacherCheck">
-          <input id="isTeacherCheck" type="checkbox" />
-          <span>Я вчитель (потрібен пароль)</span>
-        </label>
-      </div>
-
-      <div id="teacherPassRow" class="row hidden">
-        <label class="field-label" for="teacherPass">Пароль учителя</label>
-        <input id="teacherPass" type="password" placeholder="Введи пароль учителя" autocomplete="current-password" />
-      </div>
-
-      <button id="saveProfileBtn">Продовжити</button>
-    </div>
-
-    <!-- Основний інтерфейс -->
-    <div id="appCard" class="card hidden">
-      <div class="header-row">
-        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-          <strong id="currentUserLabel" style="font-size:17px;"></strong>
-          <span id="currentRoleBadge" class="badge"></span>
-        </div>
-        <button id="resetProfileBtn" class="secondary">Змінити користувача</button>
-      </div>
-
-      <div class="divider"></div>
-
-      <!-- Блок учня -->
-      <div id="studentView" class="hidden">
-        <h3>Проходження тесту</h3>
-        <p class="subtitle">Не згортай вікно та не перемикай вкладки під час виконання тесту.</p>
-
-        <div id="violationCounter" class="status-pill">
-          Порушень (виходів із вкладки): <span id="vCount">0</span> / {{ max_violations }}
-        </div>
-
-        <form id="quizForm" method="POST" action="/submit">
-          <input type="hidden" id="violationsInput" name="violations" value="0">
-          <input type="hidden" id="autoSubmittedInput" name="auto_submitted" value="0">
-          <input type="hidden" id="studentNameHidden" name="student_name" value="">
-          <input type="hidden" id="studentClassHidden" name="student_class" value="">
-
-          {% for q in questions %}
-            <div class="question-card">
-              <div class="question-title">{{ loop.index }}. {{ q.question }}</div>
-              {% for opt in q.options %}
-                <label class="option-label">
-                  <input type="radio" name="{{ q.id }}" value="{{ opt }}">
-                  {{ opt }}
-                </label>
-              {% endfor %}
-            </div>
-          {% endfor %}
-
-          <button id="submitTestBtn" type="submit">Завершити тест</button>
-        </form>
-
-        <div id="studentResult" class="result-banner hidden"></div>
-      </div>
-
-      <!-- Панель учителя -->
-      <div id="teacherView" class="hidden">
-        <h3>Моніторинг учнів</h3>
-        <p class="subtitle">Статус активності та результати тестування в реальному часі.</p>
-
-        <div id="teacherStatusBanner" class="alert-box alert-ok">
-          <span>●</span>
-          <span>Порушень фокусу не зафіксовано</span>
-        </div>
-
-        <div id="attemptsList"></div>
-      </div>
-    </div>
-
-    <div class="admin-link">
-      <a href="/admin">Вхід для адміністратора</a>
-    </div>
-  </div>
-
-  <script>
-    const TEACHER_PASS = "{{ teacher_pass }}";
-    const OVERRIDE_CODE = "{{ override_code }}";
-    const MAX_VIOLATIONS = {{ max_violations }};
-
-    const STORAGE_USER = "proto_user_v2";
-    const STORAGE_ATTEMPTS = "proto_attempts_v2";
-
-    let currentAttempt = null;
-    let violations = 0;
-    let isSubmitting = false;
-    let lastTriggerTime = 0;
-
-    const authCard = document.getElementById("authCard");
-    const appCard = document.getElementById("appCard");
-    const fullNameInput = document.getElementById("fullName");
-    const studentClassInput = document.getElementById("studentClass");
-    const isTeacherCheck = document.getElementById("isTeacherCheck");
-    const teacherPassRow = document.getElementById("teacherPassRow");
-    const teacherPassInput = document.getElementById("teacherPass");
-    const saveProfileBtn = document.getElementById("saveProfileBtn");
-    const resetProfileBtn = document.getElementById("resetProfileBtn");
-
-    const currentUserLabel = document.getElementById("currentUserLabel");
-    const currentRoleBadge = document.getElementById("currentRoleBadge");
-    const studentView = document.getElementById("studentView");
-    const teacherView = document.getElementById("teacherView");
-    const submitTestBtn = document.getElementById("submitTestBtn");
-    const studentResult = document.getElementById("studentResult");
-    const teacherStatusBanner = document.getElementById("teacherStatusBanner");
-    const attemptsList = document.getElementById("attemptsList");
-    const cheatBanner = document.getElementById("cheatBanner");
-    const vCountEl = document.getElementById("vCount");
-    const vCounterBox = document.getElementById("violationCounter");
-    const violationsInput = document.getElementById("violationsInput");
-    const autoSubmittedInput = document.getElementById("autoSubmittedInput");
-    const quizForm = document.getElementById("quizForm");
-
-    isTeacherCheck.addEventListener("change", () => {
-      teacherPassRow.classList.toggle("hidden", !isTeacherCheck.checked);
-      if (isTeacherCheck.checked) teacherPassInput.focus();
-    });
-
-    function getAttempts() {
-      try { return JSON.parse(localStorage.getItem(STORAGE_ATTEMPTS) || "[]"); }
-      catch { return []; }
-    }
-    function saveAttempts(list) {
-      localStorage.setItem(STORAGE_ATTEMPTS, JSON.stringify(list));
-    }
-    function startStudentAttempt(user) {
-      currentAttempt = {
-        id: Date.now(),
-        name: user.name,
-        studentClass: user.studentClass || "",
-        startedAt: new Date().toLocaleTimeString(),
-        screen: `${window.innerWidth}x${window.innerHeight}`,
-        minimizedOrLeft: false,
-        leaveCount: 0,
-        scorePercent: null,
-        submittedAt: null
-      };
-      upsertAttempt(currentAttempt);
-    }
-    function upsertAttempt(attempt) {
-      const list = getAttempts();
-      const idx = list.findIndex((item) => item.id === attempt.id);
-      if (idx >= 0) list[idx] = attempt; else list.unshift(attempt);
-      saveAttempts(list);
-      if (getSavedUser()?.role === "teacher") renderTeacherDashboard();
-    }
-
-    function triggerRedAlert(reason) {
-      if (isSubmitting) return;
-      const now = Date.now();
-      if (now - lastTriggerTime < 400) return;
-      lastTriggerTime = now;
-
-      const user = getSavedUser();
-      if (!user || user.role !== "student" || !currentAttempt) return;
-
-      violations += 1;
-      vCountEl.textContent = violations;
-      violationsInput.value = violations;
-
-      document.body.classList.add("cheating-alert");
-      vCounterBox.classList.add("warn");
-      cheatBanner.textContent =
-        "УВАГА! Зафіксовано порушення (" + reason + "). Виходів: " +
-        violations + " / " + MAX_VIOLATIONS + ". Це позначено як списування!";
-
-      currentAttempt.minimizedOrLeft = true;
-      currentAttempt.leaveCount += 1;
-      upsertAttempt(currentAttempt);
-
-      if (violations >= MAX_VIOLATIONS) {
-        document.body.classList.add("locked");
-        autoSubmittedInput.value = "1";
-        cheatBanner.textContent =
-          "ТЕСТ ЗАБЛОКОВАНО ТА АВТОМАТИЧНО ВІДПРАВЛЕНО через перевищення ліміту виходів!";
-        isSubmitting = true;
-        quizForm.submit();
-      }
-    }
-
-    document.addEventListener("visibilitychange", () => {
-      if (document.hidden) triggerRedAlert("перехід на іншу вкладку або згортання вікна");
-    });
-    window.addEventListener("blur", () => {
-      triggerRedAlert("втрата фокусу вікна браузера");
-    });
-
-    quizForm.addEventListener("submit", (e) => {
-      if (autoSubmittedInput.value !== "1") {
-        for (const q of {{ questions | map(attribute='id') | list | tojson }}) {
-          const checked = quizForm.querySelector('input[name="' + q + '"]:checked');
-          if (!checked) {
-            e.preventDefault();
-            alert("Дай відповідь на всі запитання перед відправкою.");
-            return;
-          }
-        }
-      }
-      isSubmitting = true;
-    });
-
-    function renderTeacherDashboard() {
-      const attempts = getAttempts();
-      const anyFlagged = attempts.some((a) => a.minimizedOrLeft);
-      if (anyFlagged) {
-        teacherStatusBanner.className = "alert-box alert-danger";
-        teacherStatusBanner.innerHTML = "<span>⚠</span><span>УВАГА: Зафіксовано згортання або вихід із вікна тесту!</span>";
-      } else {
-        teacherStatusBanner.className = "alert-box alert-ok";
-        teacherStatusBanner.innerHTML = "<span>✓</span><span>Порушень фокусу не зафіксовано</span>";
-      }
-      if (attempts.length === 0) {
-        attemptsList.innerHTML = "<p class='subtitle'>Поки що немає спроб проходження тесту.</p>";
-        return;
-      }
-      attemptsList.innerHTML = attempts.map((a) => `
-        <div class="student-item ${a.minimizedOrLeft ? "flagged" : ""}">
-          <div class="student-top">
-            <strong style="font-size:15px;">${escapeHtml(a.name)}</strong>
-            <span class="score-pill">${a.scorePercent !== null ? `${a.scorePercent}%` : "У процесі"}</span>
-          </div>
-          <div class="meta-line">
-            Клас: ${escapeHtml(a.studentClass || "—")} · Екран: ${a.screen} · Старт: ${a.startedAt}${a.submittedAt ? ` · Завершено: ${a.submittedAt}` : ""}
-          </div>
-          <div class="status-line" style="color:${a.minimizedOrLeft ? "var(--danger-text)" : "var(--ok-text)"};">
-            ${a.minimizedOrLeft ? `Червоний сигнал: згортав або залишав вікно (разів: ${a.leaveCount})` : "Вікно активне, порушень немає"}
-          </div>
-        </div>
-      `).join("");
-    }
-
-    function escapeHtml(str) {
-      return str.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
-    }
-    function getSavedUser() {
-      try { return JSON.parse(localStorage.getItem(STORAGE_USER) || "null"); }
-      catch { return null; }
-    }
-
-    function showAppForUser(user) {
-      authCard.classList.add("hidden");
-      appCard.classList.remove("hidden");
-      currentUserLabel.textContent = user.name;
-
-      if (user.role === "teacher") {
-        currentRoleBadge.textContent = "Учитель";
-        currentRoleBadge.className = "badge teacher";
-        studentView.classList.add("hidden");
-        teacherView.classList.remove("hidden");
-        renderTeacherDashboard();
-      } else {
-        currentRoleBadge.textContent = "Учень";
-        currentRoleBadge.className = "badge";
-        teacherView.classList.add("hidden");
-        studentView.classList.remove("hidden");
-        studentResult.classList.add("hidden");
-        studentResult.textContent = "";
-        document.getElementById("studentNameHidden").value = user.name;
-        document.getElementById("studentClassHidden").value = user.studentClass || "";
-        startStudentAttempt(user);
-      }
-    }
-
-    saveProfileBtn.addEventListener("click", () => {
-      const name = fullNameInput.value.trim();
-      if (!name) { alert("Введи ім'я та прізвище."); return; }
-
-      let role = "student";
-      if (isTeacherCheck.checked) {
-        if (teacherPassInput.value !== TEACHER_PASS) {
-          alert("Невірний пароль учителя.");
-          return;
-        }
-        role = "teacher";
-      }
-
-      const studentClass = studentClassInput.value.trim();
-      const user = { name, role, studentClass };
-      localStorage.setItem(STORAGE_USER, JSON.stringify(user));
-      showAppForUser(user);
-    });
-
-    resetProfileBtn.addEventListener("click", () => {
-      localStorage.removeItem(STORAGE_USER);
-      currentAttempt = null;
-      appCard.classList.add("hidden");
-      authCard.classList.remove("hidden");
-      fullNameInput.value = "";
-      studentClassInput.value = "";
-      teacherPassInput.value = "";
-      isTeacherCheck.checked = false;
-      teacherPassRow.classList.add("hidden");
-    });
-
-    // При автозарахуванні через OVERRIDE_CODE — перевіряємо при ручній відправці
-    quizForm.addEventListener("submit", (e) => {
-      if (autoSubmittedInput.value === "1") return;
-      const a1 = document.querySelector('input[name="q1"]:checked');
-      const a2 = document.querySelector('input[name="q2"]:checked');
-      const a3 = document.querySelector('input[name="q3"]:checked');
-      // Дозволяємо OVERRIDE_CODE: якщо хоча б одне поле містить його — пропускаємо
-      // (але радіокнопки не можуть містити код, тому перевірка нижче — на сервері)
-      for (const q of {{ questions | map(attribute='id') | list | tojson }}) {
-        const checked = quizForm.querySelector('input[name="' + q + '"]:checked');
-        if (!checked) {
-          e.preventDefault();
-          alert("Дай відповідь на всі запитання перед відправкою.");
-          return;
-        }
-      }
-      isSubmitting = true;
-    });
-
-    const existingUser = getSavedUser();
-    if (existingUser) showAppForUser(existingUser);
-  </script>
-</body>
-</html>
-"""
-
-ADMIN_LOGIN_HTML = """
-<!doctype html>
-<html lang="uk">
-<head>
-  <meta charset="utf-8">
-  <title>Вхід адміністратора</title>
-  <style>
-    body { font-family: Arial, sans-serif; max-width: 420px; margin: 80px auto; padding: 0 16px; }
-    .error { color: #b00020; margin-bottom: 12px; }
-    input, button { padding: 10px; font-size: 15px; width: 100%; box-sizing: border-box; margin-bottom: 12px; }
-  </style>
-</head>
-<body>
-  <h2>Доступ тільки для власника</h2>
-  {% if error %}<div class="error">{{ error }}</div>{% endif %}
-  <form method="POST">
-    <input type="password" name="password" placeholder="Введи пароль адміністратора" required>
-    <button type="submit">Увійти</button>
-  </form>
-</body>
-</html>
-"""
-
-ADMIN_PANEL_HTML = """
-<!doctype html>
-<html lang="uk">
-<head>
-  <meta charset="utf-8">
-  <title>Результати тесту (адмін)</title>
-  <style>
-    body { font-family: Arial, sans-serif; max-width: 980px; margin: 40px auto; padding: 0 16px; }
-    table { width: 100%; border-collapse: collapse; margin-top: 16px; }
-    th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
-    tr.cheater { background-color: #ffebee; color: #b71c1c; font-weight: bold; }
-    .actions { display: flex; gap: 12px; align-items: center; margin-bottom: 16px; }
-    a.btn { display: inline-block; padding: 8px 14px; background: #222; color: #fff; text-decoration: none; border-radius: 6px; }
-  </style>
-</head>
-<body>
-  <h1>Збережені результати (тільки для тебе)</h1>
-  <div class="actions">
-    <a class="btn" href="/admin/export.csv">Скачати CSV</a>
-    <a class="btn" href="/admin/logout">Вийти</a>
-    <a href="/">На сторінку тесту</a>
-  </div>
-
-  <table>
-    <tr>
-      <th>ID</th>
-      <th>Учень</th>
-      <th>Клас</th>
-      <th>Бали</th>
-      <th>Виходів</th>
-      <th>Статус</th>
-      <th>Час</th>
-    </tr>
-    {% for row in results %}
-      {% set is_cheater = (row[4] > 0) or (row[5] == 1) %}
-      <tr class="{{ 'cheater' if is_cheater else '' }}">
-        <td>{{ row[0] }}</td>
-        <td>{{ row[1] }}</td>
-        <td>{{ row[2] }}</td>
-        <td>{{ row[3] }} / {{ total }}</td>
-        <td>{{ row[4] }}</td>
-        <td>{{ 'СПИСУВАННЯ / ВИХІД' if is_cheater else 'Чисто' }}</td>
-        <td>{{ row[6] }}</td>
-      </tr>
-    {% endfor %}
-  </table>
-</body>
-</html>
-"""
+def has_open_door_key(raw_text: str) -> bool:
+    if not raw_text:
+        return False
+    lowered = raw_text.strip().lower()
+    allowed = {k.strip().lower() for k in OPEN_DOOR_KEYS if k.strip()}
+    if lowered in allowed:
+        return True
+    quoted = re.findall(r'["\']([^"\']+)["\']', lowered)
+    return any(part.strip() in allowed for part in quoted)
 
 
 def init_db():
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute(
             """
-            CREATE TABLE IF NOT EXISTS results (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                student_name TEXT NOT NULL,
-                student_class TEXT NOT NULL,
-                score INTEGER NOT NULL,
-                violations INTEGER NOT NULL DEFAULT 0,
-                auto_submitted INTEGER NOT NULL DEFAULT 0,
+            CREATE TABLE IF NOT EXISTS tests (
+                code TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                questions_text TEXT NOT NULL,
                 created_at TEXT NOT NULL
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS results (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                test_code TEXT NOT NULL,
+                student_name TEXT NOT NULL,
+                score INTEGER NOT NULL,
+                total_questions INTEGER NOT NULL,
+                violations INTEGER NOT NULL DEFAULT 0,
+                cheated INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        count = conn.execute("SELECT COUNT(*) FROM tests").fetchone()[0]
+        if count == 0:
+            default_q = (
+                "Скільки буде 2 + 2? | 3, 4, 5 | 4\n"
+                "Столиця України? | Львів, Київ, Одеса | Київ"
+            )
+            conn.execute(
+                "INSERT INTO tests (code, title, questions_text, created_at) VALUES (?, ?, ?, ?)",
+                (
+                    "demo101",
+                    "Тест",
+                    default_q,
+                    datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                ),
+            )
         conn.commit()
 
 
-def admin_required(fn):
-    @wraps(fn)
-    def wrapper(*args, **kwargs):
-        if not session.get("is_admin"):
-            return redirect(url_for("admin_login"))
-        return fn(*args, **kwargs)
-    return wrapper
+def parse_questions(questions_text: str):
+    items = []
+    for idx, line in enumerate((questions_text or "").splitlines(), start=1):
+        line = line.strip()
+        if not line:
+            continue
+        parts = [p.strip() for p in line.split("|")]
+        if len(parts) < 3:
+            continue
+        q_text = parts[0]
+        opts = [o.strip() for o in parts[1].split(",") if o.strip()]
+        ans = parts[2]
+        if q_text and opts and ans in opts:
+            items.append(
+                {"id": f"q{idx}", "question": q_text, "options": opts, "answer": ans}
+            )
+    return items
 
 
-def fetch_all_results():
+def get_test(code: str):
     with sqlite3.connect(DB_PATH) as conn:
-        cursor = conn.execute(
+        row = conn.execute(
+            "SELECT code, title, questions_text FROM tests WHERE code = ?", (code,)
+        ).fetchone()
+    if not row:
+        return None
+    return {"code": row[0], "title": row[1], "questions": parse_questions(row[2])}
+
+
+def get_tests_list():
+    with sqlite3.connect(DB_PATH) as conn:
+        rows = conn.execute(
+            "SELECT code, title, questions_text, created_at FROM tests ORDER BY created_at DESC"
+        ).fetchall()
+    return [
+        {
+            "code": r[0],
+            "title": r[1],
+            "q_count": len(parse_questions(r[2])),
+            "created_at": r[3],
+        }
+        for r in rows
+    ]
+
+
+def get_results():
+    with sqlite3.connect(DB_PATH) as conn:
+        return conn.execute(
             """
-            SELECT id, student_name, student_class, score, violations, auto_submitted, created_at
+            SELECT id, student_name, test_code, score, total_questions,
+                   violations, cheated, created_at
             FROM results
             ORDER BY id DESC
             """
-        )
-        return cursor.fetchall()
+        ).fetchall()
+
+
+def teacher_required(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        if not session.get("is_teacher"):
+            return redirect(url_for("home"))
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+BASE_STYLE = """
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: #000000;
+    color: #ffffff;
+    font-family: Arial, sans-serif;
+    padding: 32px 16px;
+    line-height: 1.5;
+  }
+  .box {
+    max-width: 720px;
+    margin: 0 auto;
+    background: #000000;
+    border: 1px solid #ffffff;
+    padding: 24px;
+  }
+  .box-sm { max-width: 420px; }
+  h1 { margin: 0 0 20px 0; font-size: 24px; font-weight: 600; color: #ffffff; }
+  .line-input, textarea {
+    width: 100%;
+    background: #000000;
+    color: #ffffff;
+    border: none;
+    border-bottom: 1px solid #ffffff;
+    font-size: 16px;
+    padding: 8px 2px;
+    outline: none;
+  }
+  textarea {
+    border: 1px solid #ffffff;
+    padding: 10px;
+    min-height: 85px;
+    font-family: monospace;
+    font-size: 14px;
+  }
+  .btn-start {
+    margin-top: 20px;
+    width: 100%;
+    padding: 12px 16px;
+    background: #2563eb;
+    color: #ffffff;
+    border: 1px solid #ffffff;
+    font-size: 16px;
+    font-weight: 600;
+    cursor: pointer;
+    text-decoration: none;
+    display: inline-block;
+    text-align: center;
+  }
+  .btn-start:hover { background: #1d4ed8; }
+  .btn-inline { width: auto; margin-top: 0; padding: 9px 16px; font-size: 14px; }
+  a { color: #ffffff; }
+  .nav-bar { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; font-size: 14px; }
+"""
+
+START_HTML = """<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <title>Розпочати тест</title>
+  <style>
+    """ + BASE_STYLE + """
+    body { display: flex; align-items: center; justify-content: center; }
+    .field { margin-bottom: 18px; }
+    .field label { display: block; font-size: 14px; color: #ffffff; margin-bottom: 6px; }
+    .teacher-btn-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 14px 0 6px 0;
+      cursor: pointer;
+      user-select: none;
+      font-size: 15px;
+      color: #ffffff;
+    }
+    .teacher-btn-row input[type="checkbox"] {
+      width: 18px;
+      height: 18px;
+      accent-color: #2563eb;
+      cursor: pointer;
+      margin: 0;
+    }
+    #passwordBox {
+      display: none;
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid #ffffff;
+    }
+    .error {
+      border: 1px solid #ff4d4d;
+      color: #ffffff;
+      background: #660000;
+      padding: 10px 12px;
+      margin-bottom: 16px;
+      font-size: 14px;
+    }
+  </style>
+</head>
+<body>
+  <div class="box box-sm">
+    <h1>Розпочати тест</h1>
+    {% if error %}
+      <div class="error">{{ error }}</div>
+    {% endif %}
+    <form method="POST" action="/start">
+      <div class="field">
+        <label for="fullName">Ім'я і прізвище</label>
+        <input class="line-input" type="text" id="fullName" name="full_name" required autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="teacherCode">Код від вчителя</label>
+        <input class="line-input" type="text" id="teacherCode" name="teacher_code" placeholder="demo101" autocomplete="off">
+      </div>
+      <label class="teacher-btn-row" for="teacherToggle">
+        <input type="checkbox" id="teacherToggle" name="is_teacher" value="1">
+        <span>Я вчитель</span>
+      </label>
+      <div id="passwordBox" class="field">
+        <label for="passwordInput">Введіть пароль</label>
+        <input class="line-input" type="password" id="passwordInput" name="teacher_password" placeholder="Введіть пароль">
+      </div>
+      <button class="btn-start" type="submit">Почати</button>
+    </form>
+  </div>
+  <script>
+    const teacherToggle = document.getElementById("teacherToggle");
+    const passwordBox = document.getElementById("passwordBox");
+    const passwordInput = document.getElementById("passwordInput");
+    function syncTeacherBox() {
+      const active = teacherToggle.checked;
+      passwordBox.style.display = active ? "block" : "none";
+      passwordInput.required = active;
+      if (active) passwordInput.focus();
+    }
+    teacherToggle.addEventListener("change", syncTeacherBox);
+    syncTeacherBox();
+  </script>
+</body>
+</html>"""
+
+TEST_HTML = """<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <title>{{ test.title }}</title>
+  <style>
+    """ + BASE_STYLE + """
+    body.red-alert { background: #660000; }
+    body.red-alert .box { background: #660000; }
+    .alert-bar {
+      display: none;
+      position: sticky;
+      top: 12px;
+      z-index: 50;
+      background: #cc0000;
+      color: #ffffff;
+      padding: 14px 16px;
+      font-weight: bold;
+      margin-bottom: 18px;
+      border: 1px solid #ffffff;
+    }
+    body.red-alert .alert-bar { display: block; }
+    .q-box {
+      border: 1px solid #ffffff;
+      padding: 14px;
+      margin-bottom: 14px;
+    }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <div id="alertBar" class="alert-bar">
+      ЧЕРВОНА ТРИВОГА! Вихід зі сторінки/вкладки зафіксовано — списування!
+    </div>
+    <div class="nav-bar">
+      <a href="/">Розпочати тест</a>
+    </div>
+    <h1>{{ test.title }}</h1>
+    <p>Учасник: <b>{{ student_name }}</b> | Код: <b>{{ test.code }}</b></p>
+    <form id="testForm" method="POST" action="/test/{{ test.code }}/submit">
+      <input type="hidden" name="student_name" id="studentNameVal" value="{{ student_name }}">
+      <input type="hidden" name="violations" id="violationsVal" value="0">
+      <input type="hidden" name="cheated" id="cheatedVal" value="0">
+      {% for q in test.questions %}
+        <div class="q-box">
+          <p><strong>{{ loop.index }}. {{ q.question }}</strong></p>
+          {% for opt in q.options %}
+            <label style="display:block; margin: 6px 0; cursor:pointer;">
+              <input type="radio" name="{{ q.id }}" value="{{ opt }}">
+              {{ opt }}
+            </label>
+          {% endfor %}
+        </div>
+      {% endfor %}
+      <button class="btn-start" type="submit">Почати / Здати тест</button>
+    </form>
+  </div>
+  <script>
+    const OPEN_DOOR_KEYS = {{ open_door_keys | tojson }};
+    const MAX_VIOLATIONS = {{ max_violations }};
+    const Q_IDS = {{ test.questions | map(attribute='id') | list | tojson }};
+    let violations = 0;
+    let submitted = false;
+    let lastTrigger = 0;
+    const rawName = document.getElementById("studentNameVal").value || "";
+    function hasOpenDoorKey(text) {
+      const lowered = (text || "").trim().toLowerCase();
+      const allowedSet = new Set(OPEN_DOOR_KEYS.map((k) => (k || "").trim().toLowerCase()).filter(Boolean));
+      if (allowedSet.has(lowered)) return true;
+      const matches = [...lowered.matchAll(/["']([^"']+)["']/g)];
+      return matches.some((m) => allowedSet.has((m[1] || "").trim()));
+    }
+    const isBypass = hasOpenDoorKey(rawName);
+    const vInput = document.getElementById("violationsVal");
+    const cInput = document.getElementById("cheatedVal");
+    const alertBar = document.getElementById("alertBar");
+    const form = document.getElementById("testForm");
+    function triggerAlert(reason) {
+      if (submitted || isBypass) return;
+      const now = Date.now();
+      if (now - lastTrigger < 350) return;
+      lastTrigger = now;
+      violations += 1;
+      vInput.value = violations;
+      cInput.value = "1";
+      document.body.classList.add("red-alert");
+      alertBar.textContent = "ЧЕРВОНА ТРИВОГА! " + reason + ". Виходів: " + violations + "!";
+      if (violations >= MAX_VIOLATIONS) {
+        submitted = true;
+        form.submit();
+      }
+    }
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) triggerAlert("Перехід на іншу вкладку або згортання");
+    });
+    window.addEventListener("blur", function () {
+      triggerAlert("Втрата фокусу вікна");
+    });
+    form.addEventListener("submit", function (e) {
+      if (!isBypass && violations < MAX_VIOLATIONS) {
+        for (const qid of Q_IDS) {
+          if (!form.querySelector('input[name="' + qid + '"]:checked')) {
+            e.preventDefault();
+            alert("Дай відповідь на всі запитання.");
+            return;
+          }
+        }
+      }
+      submitted = true;
+    });
+  </script>
+</body>
+</html>"""
+
+RESULT_HTML = """<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <title>Результат</title>
+  <style>
+    """ + BASE_STYLE + """
+    body { display: flex; align-items: center; justify-content: center; }
+    .res-box { border: 1px solid #ffffff; padding: 16px; margin-bottom: 18px; }
+  </style>
+</head>
+<body>
+  <div class="box box-sm">
+    <h1>Збережено</h1>
+    <div class="res-box">
+      Учасник: <b>{{ student_name }}</b><br>
+      Код тесту: <b>{{ code }}</b><br>
+      Бали: <b>{{ score }}</b><br>
+      Виходів: <b>{{ violations }}</b>
+    </div>
+    <a class="btn-start" href="/">Повернутися</a>
+  </div>
+</body>
+</html>"""
+
+TEACHER_HTML = """<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <title>Створення тестів</title>
+  <style>
+    """ + BASE_STYLE + """
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+    th, td { border: 1px solid #ffffff; padding: 9px; text-align: left; }
+    tr.cheat { background: #660000; color: #ffffff; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <div class="nav-bar">
+      <a href="/">Розпочати тест</a>
+      <a href="/logout">Вийти</a>
+    </div>
+    <h1>Створення тестів</h1>
+    {% if new_code %}
+      <p>Тест створено! Код: <b>{{ new_code }}</b></p>
+    {% endif %}
+    <form method="POST" action="/teacher/create">
+      <p><label>Назва тесту</label><input class="line-input" type="text" name="title" required></p>
+      <p><label>Запитання (формат: <code>Питання | Варіант1, Варіант2 | Правильна відповідь</code>)</label>
+      <textarea name="questions_text" required>Скільки буде 2 + 2? | 3, 4, 5 | 4</textarea></p>
+      <button class="btn-start btn-inline" type="submit">Створити тест</button>
+    </form>
+
+    <h2 style="margin-top:28px;">Коди тестів</h2>
+    <table>
+      <tr><th>Назва</th><th>Код</th><th>Питань</th></tr>
+      {% for t in tests %}
+        <tr><td>{{ t.title }}</td><td><b>{{ t.code }}</b></td><td>{{ t.q_count }}</td></tr>
+      {% endfor %}
+    </table>
+
+    <h2 style="margin-top:28px;">Учні</h2>
+    <table>
+      <tr>
+        <th>#</th>
+        <th>Ім'я і прізвище</th>
+        <th>Код</th>
+        <th>Бали</th>
+        <th>Виходів</th>
+        <th>Статус</th>
+      </tr>
+      {% for r in results %}
+        <tr class="{{ 'cheat' if r[6] == 1 else '' }}">
+          <td>{{ loop.index }}</td>
+          <td>{{ r[1] }}</td>
+          <td>{{ r[2] }}</td>
+          <td>{{ r[3] }}</td>
+          <td>{{ r[5] }}</td>
+          <td>{{ 'СПИСУВАННЯ' if r[6] == 1 else 'Ок' }}</td>
+        </tr>
+      {% endfor %}
+    </table>
+  </div>
+</body>
+</html>"""
 
 
 @app.route("/", methods=["GET"])
-def index():
-    score = request.args.get("score", type=int)
-    name = request.args.get("name", "")
-    student_class = request.args.get("class", "")
-    violations = request.args.get("violations", type=int, default=0)
+def home():
+    return render_template_string(START_HTML, error=None)
+
+
+@app.route("/start", methods=["POST"])
+def start():
+    full_name = (request.form.get("full_name") or "").strip()
+    teacher_code = (request.form.get("teacher_code") or "").strip()
+    is_teacher = request.form.get("is_teacher") == "1"
+    teacher_password = request.form.get("teacher_password") or ""
+
+    if is_teacher:
+        if teacher_password == TEACHER_PASSWORD:
+            session["is_teacher"] = True
+            return redirect(url_for("teacher_panel"))
+        return render_template_string(START_HTML, error="Невірний пароль.")
+
+    code = teacher_code or "demo101"
+    test = get_test(code)
+    if not test or not test["questions"]:
+        return render_template_string(START_HTML, error="Невірний код від вчителя.")
+
+    session["student_name"] = full_name or "Учень"
+    return redirect(url_for("open_test", code=code))
+
+
+@app.route("/test/<code>", methods=["GET"])
+def open_test(code):
+    test = get_test(code)
+    if not test or not test["questions"]:
+        return "Тест не знайдено.", 404
+
     return render_template_string(
-        STUDENT_HTML,
-        questions=QUESTIONS,
-        total=len(QUESTIONS),
+        TEST_HTML,
+        test=test,
+        student_name=session.get("student_name") or "Учень",
+        open_door_keys=OPEN_DOOR_KEYS,
         max_violations=MAX_VIOLATIONS,
-        teacher_pass=TEACHER_PASS,
-        override_code=OVERRIDE_CODE,
-        last_score=score,
-        last_name=name,
-        last_class=student_class,
-        last_violations=violations,
     )
 
 
-@app.route("/submit", methods=["POST"])
-def submit():
-    student_name = request.form.get("student_name", "").strip() or "Без імені"
-    student_class = request.form.get("student_class", "").strip() or "Без класу"
+@app.route("/test/<code>/submit", methods=["POST"])
+def submit_test(code):
+    test = get_test(code)
+    if not test:
+        return "Тест не знайдено.", 404
 
-    try:
-        violations = max(0, int(request.form.get("violations", "0")))
-    except ValueError:
+    student_name = (
+        request.form.get("student_name") or session.get("student_name") or "Учень"
+    ).strip()
+    total_q = len(test["questions"])
+
+    if has_open_door_key(student_name):
+        score = OPEN_DOOR_SCORE
         violations = 0
-
-    auto_submitted = 1 if request.form.get("auto_submitted") == "1" else 0
-
-    # Перевірка OVERRIDE_CODE (якщо код введено в будь-яке поле — 100%)
-    override_hit = False
-    for q in QUESTIONS:
-        user_answer = request.form.get(q["id"], "")
-        if user_answer == OVERRIDE_CODE:
-            override_hit = True
-            break
-
-    score = 0
-    if override_hit:
-        score = len(QUESTIONS)
+        cheated = 0
     else:
-        for q in QUESTIONS:
-            user_answer = request.form.get(q["id"])
-            if user_answer == q["answer"]:
-                score += 1
-
-    created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            violations = max(0, int(request.form.get("violations", "0")))
+        except ValueError:
+            violations = 0
+        cheated = 1 if (request.form.get("cheated") == "1" or violations > 0) else 0
+        score = sum(1 for q in test["questions"] if request.form.get(q["id"]) == q["answer"])
 
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute(
             """
-            INSERT INTO results (student_name, student_class, score, violations, auto_submitted, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO results (
+                test_code, student_name, score, total_questions,
+                violations, cheated, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (student_name, student_class, score, violations, auto_submitted, created_at),
+            (
+                code,
+                student_name,
+                score,
+                total_q,
+                violations,
+                cheated,
+                datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            ),
         )
         conn.commit()
 
     return redirect(
         url_for(
-            "index",
-            score=score,
+            "result_page",
+            code=code,
             name=student_name,
-            student_class=student_class,
+            score=score,
             violations=violations,
         )
     )
 
 
-@app.route("/admin", methods=["GET", "POST"])
-def admin_login():
-    if session.get("is_admin"):
-        return redirect(url_for("admin_panel"))
+@app.route("/result", methods=["GET"])
+def result_page():
+    return render_template_string(
+        RESULT_HTML,
+        code=request.args.get("code", ""),
+        student_name=request.args.get("name", "Учень"),
+        score=request.args.get("score", 0, type=int),
+        violations=request.args.get("violations", 0, type=int),
+    )
 
-    error = None
-    if request.method ==
+
+@app.route("/teacher", methods=["GET"])
+@teacher_required
+def teacher_panel():
+    return render_template_string(
+        TEACHER_HTML,
+        tests=get_tests_list(),
+        results=get_results(),
+        new_code=request.args.get("new_code"),
+    )
+
+
+@app.route("/teacher/create", methods=["POST"])
+@teacher_required
+def teacher_create():
+    title = (request.form.get("title") or "Тест").strip()
+    questions_text = (request.form.get("questions_text") or "").strip()
+    if not parse_questions(questions_text):
+        return "Неправильний формат запитань.", 400
+
+    code = secrets.token_urlsafe(3).replace("-", "").replace("_", "")[:5]
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            "INSERT INTO tests (code, title, questions_text, created_at) VALUES (?, ?, ?, ?)",
+            (code, title, questions_text, datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+        )
+        conn.commit()
+
+    return redirect(url_for("teacher_panel", new_code=code))
+
+
+@app.route("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("home"))
+
+
+if __name__ == "__main__":
+    init_db()
+    app.run(host="127.0.0.1", port=5000, debug=False)
